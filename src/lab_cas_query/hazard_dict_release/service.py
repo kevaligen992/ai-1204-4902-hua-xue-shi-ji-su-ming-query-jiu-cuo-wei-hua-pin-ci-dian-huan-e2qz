@@ -25,10 +25,18 @@ from .lexicon_release_engine import (
 class HazardDictReleaseService:
     """管理危化品词典发布、生效时间窗冲突拒绝、版本切换与原子回切。"""
 
-    def __init__(self, db: ReagentVaultDB, default_scope: str = "CN-LAB-HAZARD") -> None:
+    def __init__(
+        self,
+        db: ReagentVaultDB,
+        default_scope: str = "CN-LAB-HAZARD",
+        on_active_version_changed: Any | None = None,
+    ) -> None:
         self.db = db
         self.default_scope = default_scope
         self._repo = LexiconReleaseRepository(db)
+        # 可选的激活变更回调（签名 (VersionSwitchReceipt) -> None），
+        # 供多院区联防层在规则/词典摘要更新后失效旧放行回执。
+        self.on_active_version_changed = on_active_version_changed
 
     def publish_release(
         self,
@@ -90,7 +98,7 @@ class HazardDictReleaseService:
             pointer["previous_version"] if pointer else None
         )
         switched_at = self._repo.set_active_pointer(target.scope, version, previous, reason)
-        return VersionSwitchReceipt(
+        receipt = VersionSwitchReceipt(
             scope=target.scope,
             active_version=version,
             previous_version=previous,
@@ -98,6 +106,9 @@ class HazardDictReleaseService:
             switched_at=switched_at,
             reason=reason,
         )
+        if self.on_active_version_changed is not None:
+            self.on_active_version_changed(receipt)
+        return receipt
 
     def rollback_version(self, scope: str | None = None, reason: str = "operator_rollback") -> VersionSwitchReceipt:
         """将当前生效词典原子回切到上一激活版本。"""

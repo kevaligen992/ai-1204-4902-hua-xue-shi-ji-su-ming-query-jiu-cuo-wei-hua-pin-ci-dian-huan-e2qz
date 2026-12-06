@@ -22,6 +22,7 @@
 | 易制毒管控与 OOD 拒识 (`restricted_term_blocker`) | 执行多规则显式优先级裁决输出冲突报告，并基于温度缩放与自由能拒识 OOD 别名 | `POST /api/blocker/evaluate` | `src/lab_cas_query/restricted_term_blocker/precursor_rule_arbiter.py` `src/lab_cas_query/restricted_term_blocker/contracts.py` `src/lab_cas_query/restricted_term_blocker/service.py` | `tests/test_restricted_term_blocker.py` |
 | 束搜索表达式改写 (`formula_query_builder`) | 构造防重复循环的归一化 CAS 布尔检索表达式并随词典指纹变更自动失效旧缓存 | `POST /api/query/rewrite` | `src/lab_cas_query/formula_query_builder/beam_rewrite_engine.py` `src/lab_cas_query/formula_query_builder/contracts.py` `src/lab_cas_query/formula_query_builder/service.py` | `tests/test_formula_query_builder.py` |
 | 改写与拦截审计台账 (`chemical_rewrite_ledger`) | 在 SQLite WAL 持久化哈希链改写台账与易制毒禁搜拦截单，支持校验与原子导出 | `GET /api/audit/summary` | `src/lab_cas_query/chemical_rewrite_ledger/audit_ledger_store.py` `src/lab_cas_query/chemical_rewrite_ledger/contracts.py` `src/lab_cas_query/chemical_rewrite_ledger/service.py` | `tests/test_chemical_rewrite_ledger.py` |
+| 多院区联防合规网关 (`multi_campus_joint_defense`) | 以校验合法 CAS + 同义簇摘要为可核实受控对象传播单院区新易制毒拦截；按院区/课题/领用人/时间窗/数量/动作核验外院已批专批并给出有界放行；签发绑定词典摘要的签名回执，换版回调失效旧放行回执；`order_id` 幂等工单与并发去重 | `POST /api/campus/orders/check` | `src/lab_cas_query/multi_campus_joint_defense/boundary_arbiter.py` `src/lab_cas_query/multi_campus_joint_defense/compliance_store.py` `src/lab_cas_query/multi_campus_joint_defense/contracts.py` `src/lab_cas_query/multi_campus_joint_defense/service.py` | `tests/test_multi_campus_joint_defense.py` |
 
 ## 3. 边界条件与可靠性设计
 
@@ -44,6 +45,7 @@
 - **数值精度不变量**：极端 `±500` Logits 下稳定 `LogSumExp` 与 50 位 `Decimal` 基线绝对误差 `< 1e-6`，概率和恒等于 `1.0`。
 - **换版传播不变量**：`hazard_dict_release` 切换或回切生效词典后，下游 `cas_synonym_cluster`、`restricted_term_blocker`、`formula_query_builder`（缓存自动失效）与 `chemical_rewrite_ledger` 立即一致生效新版本指纹。
 - **审计链完整性不变量**：`chemical_rewrite_ledger` 每条记录的 `entry_hash` 依赖前驱 `prev_hash` 与词典摘要，任意单行篡改均被 `verify_integrity_chain()` 检出。
+- **联防边界与回执幂等不变量（M8）**：同一受控对象（校验合法 CAS + 顺序无关同义簇摘要）在任意院区、任意别名下裁定对象键一致；审批范围任一硬维度不匹配即不得例外放行；词典摘要变更后，旧摘要签发的 RELEASE 回执在持久化状态与 `verify_receipt` 摘要对账两条路径上均判失效；同一 `order_id` 的并发/重试严格返回同一工单与回执并沿用首次词典摘要，工单与回执表行数不随重试增长。
 
 ## 5. 运行边界与非目标范围
 

@@ -6,6 +6,7 @@ import argparse
 import json
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -183,6 +184,164 @@ def run_degraded_scenario(db_path: str | None = None) -> dict[str, Any]:
             temp_ctx.cleanup()
 
 
+def run_campus_scenario(db_path: str | None = None) -> dict[str, Any]:
+    """运行多院区联防叙事：单院区新易制毒拦截 -> 旧同义名跨院传播 ->
+    外院已批专批有界放行 -> 换版旧回执失效 -> 同单号/并发幂等不重复建工单。"""
+    sample_dir = _sample_data_dir()
+    time_anchor = "2026-12-06T08:00:00Z"
+    temp_ctx = tempfile.TemporaryDirectory() if db_path is None else None
+    actual_db = db_path if db_path is not None else str(Path(temp_ctx.name) / "campus_vault.sqlite3")
+    db = ReagentVaultDB(actual_db)
+    try:
+        app = LabCasQueryApplication(db=db, policy=load_policy_config(), bootstrap_sample_lexicon=False)
+        gateway = app.campus_defense
+
+        v1_res = app.releases.publish_from_json_file(sample_dir / "hazard_dict_v1.json", activate=True)
+        approvals = gateway.load_special_approvals(
+            sample_dir / "campus_special_approvals.json", now=time_anchor
+        )
+
+        # 规则更新前：西院区凭已批专批用旧同义名“氯仿”获得 v1 摘要放行回执（缓存源）。
+        old_west = gateway.adjudicate_order(
+            order_id="ORD-DEMO-WEST-CHCL3-OLD",
+            campus_id="CAMPUS-WEST",
+            query="氯仿 500mL",
+            requester="WEST-PI-LIN",
+            project_id="PRJ-WEST-NEURO-2026-07",
+            quantity_value=250,
+            quantity_unit="mL",
+            approval_id="SP-WEST-2026-CHCL3-01",
+            candidate_logits=[3.0, 0.4, -1.0],
+            now=time_anchor,
+        )
+        old_receipt = old_west.receipt.to_dict()
+
+        # 词典换版 v2：三氯甲烷升级为第一/二类易制毒禁搜，回调失效旧放行回执。
+        v2_res = app.releases.publish_from_json_file(
+            sample_dir / "hazard_dict_v2.json",
+            activate=True,
+            switch_reason="campus_demo_v2_cutover",
+        )
+        old_verify = gateway.verify_receipt(receipt_id=old_receipt["receipt_id"], now=time_anchor)
+
+        # 东院区用新词条“哥罗仿”触发新易制毒拦截，建立对象级联防边界。
+        east = gateway.adjudicate_order(
+            order_id="ORD-DEMO-EAST-CHCL3-NEW",
+            campus_id="CAMPUS-EAST",
+            query="哥罗仿 CHCl₃ 99.5%",
+            requester="EAST-LAB-WANG",
+            candidate_logits=[3.2, 0.3, -1.1],
+            now=time_anchor,
+        )
+
+        # 北院区仍借旧同义名“氯仿”领料，且只有过期专批 -> 同一受控对象被联防拦截。
+        north = gateway.adjudicate_order(
+            order_id="ORD-DEMO-NORTH-CHCL3-OLDNAME",
+            campus_id="CAMPUS-NORTH",
+            query="氯仿",
+            requester="NORTH-STU-ZHOU",
+            candidate_logits=[3.1, 0.5, -0.8],
+            now=time_anchor,
+        )
+
+        # 西院区已批课题专批范围核验通过 -> 有界合规放行并签发 v2 新回执。
+        west_new = gateway.adjudicate_order(
+            order_id="ORD-DEMO-WEST-CHCL3-NEW",
+            campus_id="CAMPUS-WEST",
+            query="氯仿",
+            requester="WEST-PI-LIN",
+            project_id="PRJ-WEST-NEURO-2026-07",
+            quantity_value=250,
+            quantity_unit="mL",
+            approval_id="SP-WEST-2026-CHCL3-01",
+            candidate_logits=[3.0, 0.4, -1.0],
+            now=time_anchor,
+        )
+        new_verify = gateway.verify_receipt(receipt_id=west_new.receipt.receipt_id, now=time_anchor)
+
+        # 同单号顺序重试：必须回放同一工单/回执并沿用 v2 词典摘要。
+        west_retry = gateway.adjudicate_order(
+            order_id="ORD-DEMO-WEST-CHCL3-NEW",
+            campus_id="CAMPUS-WEST",
+            query="氯仿",
+            requester="WEST-PI-LIN",
+            project_id="PRJ-WEST-NEURO-2026-07",
+            quantity_value=250,
+            quantity_unit="mL",
+            approval_id="SP-WEST-2026-CHCL3-01",
+            candidate_logits=[3.0, 0.4, -1.0],
+            now=time_anchor,
+        )
+
+        # 并发查单/同单号重试：8 线程同一单号只能产生一个工单与一张回执。
+        def _concurrent_check(_: int) -> str:
+            return gateway.adjudicate_order(
+                order_id="ORD-DEMO-CONC-ETHANOL",
+                campus_id="CAMPUS-WEST",
+                query="无水乙醇 AR 99.5% 500mL",
+                requester="WEST-PI-LIN",
+                candidate_logits=[3.2, 0.4, -1.0],
+                now=time_anchor,
+            ).receipt.receipt_id
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            concurrent_receipt_ids = list(pool.map(_concurrent_check, range(8)))
+
+        chain = app.ledger.verify_integrity_chain().to_dict()
+        payload = {
+            "mode": "campus-demo",
+            "time_anchor": time_anchor,
+            "releases": {"v1": v1_res.to_dict(), "v2": v2_res.to_dict()},
+            "approvals_loaded": [a.to_dict() for a in approvals],
+            "old_v1_release_receipt": old_receipt,
+            "lexicon_switch_invalidation": app.last_receipt_invalidation,
+            "old_receipt_verification_after_update": old_verify.to_dict(),
+            "east_trigger": east.to_dict(),
+            "north_old_synonym_block": north.to_dict(),
+            "west_special_approval_release": west_new.to_dict(),
+            "cross_campus_object_propagation": {
+                "east_object_key": east.object_ref.object_key if east.object_ref else None,
+                "north_object_key": north.object_ref.object_key if north.object_ref else None,
+                "same_controlled_object": (
+                    east.object_ref is not None
+                    and north.object_ref is not None
+                    and east.object_ref.object_key == north.object_ref.object_key
+                    and east.object_ref.cluster_digest == north.object_ref.cluster_digest
+                ),
+                "directive_id": east.boundary.directive_id,
+                "north_reason_codes": north.boundary.reason_codes,
+            },
+            "west_retry_probe": {
+                "order_id": west_retry.order_id,
+                "work_order_id": west_retry.work_order_id,
+                "receipt_id": west_retry.receipt.receipt_id,
+                "idempotent_replay": west_retry.idempotent_replay,
+                "replay_count": west_retry.replay_count,
+                "same_work_order": west_retry.work_order_id == west_new.work_order_id,
+                "same_receipt": west_retry.receipt.receipt_id == west_new.receipt.receipt_id,
+                "pinned_lexicon_digest": west_retry.digest_summary["lexicon_digest"],
+                "matches_first_digest": west_retry.digest_summary["lexicon_digest"]
+                == west_new.digest_summary["lexicon_digest"],
+            },
+            "concurrent_probe": {
+                "order_id": "ORD-DEMO-CONC-ETHANOL",
+                "calls": 8,
+                "unique_receipt_ids": len(set(concurrent_receipt_ids)),
+                "receipt_ids": sorted(set(concurrent_receipt_ids)),
+                "total_orders": gateway.store.count_orders(),
+                "total_receipts": gateway.store.count_receipts(),
+            },
+            "new_receipt_verification": new_verify.to_dict(),
+            "overview": gateway.overview(),
+            "chain_verification": chain,
+        }
+        db.close()
+        return payload
+    finally:
+        if temp_ctx is not None:
+            temp_ctx.cleanup()
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lab-cas-query",
@@ -193,6 +352,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("demo", help="执行标准查询与 v1->v2 词典换版传播演示")
     sub.add_parser("degraded", help="执行脏输入、极端 Logits、时间窗冲突与 OOD 拒识回归演示")
+    sub.add_parser(
+        "campus-demo",
+        help="多院区联防：旧同义名跨院拦截、专批有界放行、旧回执失效与单号幂等演示",
+    )
 
     p_rel = sub.add_parser("release", help="发布、切换、回切或列出危化品词典版本")
     p_rel.add_argument("--file", default=None, help="待发布的词典 JSON 文件路径")
@@ -224,6 +387,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "degraded":
         payload = run_degraded_scenario(db_path=args.db)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "campus-demo":
+        payload = run_campus_scenario(db_path=args.db)
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 

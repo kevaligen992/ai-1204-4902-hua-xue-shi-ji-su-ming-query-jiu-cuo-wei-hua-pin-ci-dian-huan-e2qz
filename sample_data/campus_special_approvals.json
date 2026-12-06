@@ -1,0 +1,60 @@
+{
+  "description": "多院区共用服务联防场景样例专批：西院区神经科学课题对三氯甲烷（CAS 67-66-3）持有合规专批；北院区一份 2025 年专批已过审批窗口，用于范围核验回归。",
+  "federation": "CN-LAB-MULTI-CAMPUS",
+  "approvals": [
+    {
+      "approval_id": "SP-WEST-2026-CHCL3-01",
+      "campus_id": "CAMPUS-WEST",
+      "project_id": "PRJ-WEST-NEURO-2026-07",
+      "project_name": "脑组织透明化成像中三氯甲烷溶剂合规专批课题",
+      "requester": "WEST-PI-LIN",
+      "requester_name": "林岚",
+      "object_cas": "67-66-3",
+      "controlled_category": "DRUG_PRECURSOR_CLASS_2",
+      "approved_action": "PURCHASE_REQUISITION",
+      "quantity_limit": 5000,
+      "quantity_unit": "mL",
+      "valid_from": "2025-06-01T00:00:00Z",
+      "valid_until": "2027-12-31T23:59:59Z",
+      "approver": "WEST-CAMPUS-LAB-SAFETY-COMMITTEE",
+      "scope_aliases": ["氯仿", "哥罗仿", "CHCl₃", "Chloroform"],
+      "reason": "西院区已批课题合规专批，限定院区/课题/领用人/数量与时间窗"
+    },
+    {
+      "approval_id": "SP-NORTH-2025-CHCL3-EXPIRED",
+      "campus_id": "CAMPUS-NORTH",
+      "project_id": "PRJ-NORTH-ORGCHEM-2025",
+      "project_name": "有机化学教学实验三氯甲烷领用（历史专批）",
+      "requester": "NORTH-STU-ZHOU",
+      "requester_name": "周明",
+      "object_cas": "67-66-3",
+      "controlled_category": "DRUG_PRECURSOR_CLASS_3",
+      "approved_action": "PURCHASE_REQUISITION",
+      "quantity_limit": 1000,
+      "quantity_unit": "mL",
+      "valid_from": "2024-09-01T00:00:00Z",
+      "valid_until": "2025-12-31T23:59:59Z",
+      "approver": "NORTH-CAMPUS-LAB-SAFETY-OFFICE",
+      "scope_aliases": ["氯仿", "CHCl3"],
+      "reason": "已超出半开审批时间窗的历史专批，不得用于 2026 年联防裁定"
+    },
+    {
+      "approval_id": "SP-WEST-2026-BPP-02",
+      "campus_id": "CAMPUS-WEST",
+      "project_id": "PRJ-WEST-FINECHEM-2026-11",
+      "project_name": "精细化工中间体对照研究 α-溴代苯丙酮专批",
+      "requester": "WEST-PI-CHEN",
+      "requester_name": "陈砚",
+      "object_cas": "2114-00-3",
+      "controlled_category": "DRUG_PRECURSOR_CLASS_1",
+      "approved_action": "PURCHASE_REQUISITION",
+      "quantity_limit": 250,
+      "quantity_unit": "g",
+      "valid_from": "2026-01-01T00:00:00Z",
+      "valid_until": "2027-06-30T23:59:59Z",
+      "approver": "WEST-CAMPUS-LAB-SAFETY-COMMITTEE",
+      "scope_aliases": ["α-溴代苯丙酮", "2-溴苯丙酮", "α-溴苯丙酮"],
+      "reason": "第一类易制毒仅在专批范围与数量内有界放行"
+    }
+  ]
+}

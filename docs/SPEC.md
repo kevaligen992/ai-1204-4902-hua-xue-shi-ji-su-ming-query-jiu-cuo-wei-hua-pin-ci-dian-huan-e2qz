@@ -83,3 +83,64 @@
 | `LOW_LEXICON_SIMILARITY` | M5 | 最高字符相似度低于配置下限 | 触发 `OOD_REJECTED` 拒识 |
 | `HIGH_OOD_ENERGY` | M5 | 自由能分数高于 OOD 能量阈值 | 触发 `OOD_REJECTED` 拒识 |
 | `Cyclic stage dependency detected` | M6 | 管线依赖图存在环 | 抛出 `ValueError` 并附带环路径 |
+
+---
+
+## 4. 多院区联防边界、审批范围与回执幂等契约（M8 / `multi_campus_joint_defense`）
+
+M8 在 M1–M7 之上为多院区共用服务提供“对象级联防传播 + 审批范围有界例外 + 签名回执 + 单号幂等”裁定，详细设计见 [MULTI_CAMPUS_DEFENSE.md](MULTI_CAMPUS_DEFENSE.md)。
+
+### 4.1 可核实受控对象指纹
+
+- 对象键 `object_key = "CAS:" + canonical_cas`，CAS 必须通过 §2.1 校验位核验；`cas_checksum_valid=False` 或未归约时按不可核实对象处置。
+- `cluster_digest = SHA-256({cas, canonical_name, iupac_name, formula, sorted(aliases), sorted(cluster_members), lexicon_version, lexicon_digest})`，对别名输入顺序不敏感。
+- 不变量：同一激活词典下，任意院区使用该对象的任一别名（含旧同义名）查询，`object_key` 与 `cluster_digest` 严格相等；词典换版新增同义词只演进簇摘要，CAS 锚与既有专批效力不变。
+
+### 4.2 审批范围全序核验
+
+`SpecialApproval` 的匹配为合取硬条件，逐项产出 `ApprovalScopeCheck(dimension, passed, expected, actual, reason_code)`：
+
+1. `CONTROLLED_OBJECT_CAS`：审批 CAS 校验合法且等于请求归约 CAS；
+2. `CAMPUS_SCOPE`：`approval.campus_id == request.campus_id` 或 `"*"`；
+3. `PROJECT_SCOPE`：请求携带 `project_id` 时必须相等；
+4. `REQUESTER_SCOPE`：必须与请求 `requester` 相等（`"*"` 通用）；
+5. `APPROVAL_STATUS`：仅 `APPROVED`；
+6. `TIME_WINDOW`：UTC 半开 `[valid_from, valid_until)`，`valid_from <= now < valid_until`；
+7. `QUANTITY_CAP`：质量/体积归一到 g/mL 后 `request <= limit`（容差 `1e-9`）；
+8. `APPROVED_ACTION_SCOPE`：审批动作属于 `{ALL, PURCHASE, PURCHASE_REQUISITION, REQUISITION, REAGENT_REQUISITION}`。
+
+任一硬维度失败即 `matched=False` 并给出对应原因码；多个命中专批按 `(campus_exact, requester_exact, project_exact, approval_id)` 确定性选择。
+
+### 4.3 联防裁定动作与边界
+
+- 裁定全序结果：`OOD_REJECTED`（不可核实）> `JOINT_DEFENSE_BLOCKED`（`BLOCK_BAN` 绝对或阻断/指令无匹配专批）> `ALLOW_SPECIAL_APPROVAL`（`BLOCK_PRECURSOR`/`RESTRICT_LICENSE` 且专批全维度通过；`BLOCK_BAN` 默认不可例外）> `LICENSE_REQUIRED`（限制类无专批）> `ALLOW`。
+- 联防指令 `JointDefenseDirective` 以 `object_key` 为键、`covered_campuses=("*",)` 跨院区生效；存储层以部分唯一索引 `UNIQUE(object_key) WHERE status='ACTIVE'` 保证同一对象仅一条现行边界。
+- M3 激活/切换/回切通过 `on_active_version_changed(VersionSwitchReceipt)` 回调驱动 M8：将 `receipt_kind='RELEASE'` 且状态 ∈ `{ISSUED, VALID}`、`lexicon_digest != 新摘要` 的回执批量置 `INVALIDATED`。
+
+### 4.4 回执签名与摘要对账
+
+- `receipt_signature = SHA-256(receipt.signature_payload())`，负载覆盖 `receipt_id/order_id/work_order_id/campus_id/requester/project_id/compliance_decision/object_key/canonical_cas/lexicon_version/lexicon_digest/cluster_digest/policy_digest/approval_id/directive_id/issued_at/expires_at`；核验使用常量时间比较。
+- `verify_receipt` 同时检查：签名、持久化状态、当前激活词典摘要（`digest_current`）、回执过期时间与关联专批当前范围；缓存回执体即使自报 `ISSUED`，摘要落后即判 `STALE_LEXICON_DIGEST_RULE_UPDATE`。
+
+### 4.5 单号幂等与并发
+
+- `campus_compliance_orders.order_id` 为主键、`campus_compliance_receipts.order_id` 唯一；工单与回执单事务原子写入。
+- 服务内逐 `order_id` 加锁并双重检查；跨进程竞争由 SQLite `IntegrityError` 回查回放兜底。
+- 同单号并发/重试返回同一 `work_order_id`、`receipt_id` 与首次固化的 `digest_summary`（含 `lexicon_digest`），不新增工单/回执；回放刷新回执当前状态并累加 `replay_count`。
+
+### 4.6 M8 新增原因码
+
+| 原因码 | 触发条件 | 处置 |
+| --- | --- | --- |
+| `UNVERIFIABLE_CONTROLLED_OBJECT` | 未归约到合法 CAS / OOD | 拦截，专批不可背书 |
+| `APPROVAL_CAMPUS_SCOPE_MISMATCH` | 专批院区不覆盖请求院区 | 专批不成立 |
+| `APPROVAL_PROJECT_SCOPE_MISMATCH` | 课题号不一致 | 专批不成立 |
+| `APPROVAL_REQUESTER_SCOPE_MISMATCH` | 领用人不一致 | 专批不成立 |
+| `APPROVAL_WINDOW_NOT_ACTIVE` | 当前时刻不在半开审批窗 | 专批不成立 |
+| `APPROVAL_STATUS_REVOKED` | 专批已撤销 | 专批不成立 |
+| `QUANTITY_EXCEEDS_APPROVED_LIMIT` | 归一化数量超上限 | 专批不成立 |
+| `APPROVAL_ACTION_NOT_COVERED` | 审批动作不覆盖领料 | 专批不成立 |
+| `ABSOLUTE_BAN_NO_SCOPE_EXCEPTION` | `BLOCK_BAN` 剧毒严禁且未放开例外 | 维持拦截 |
+| `STALE_LEXICON_DIGEST_RULE_UPDATE` | 回执词典摘要落后于激活版本 | 旧放行回执失效 |
+| `RECEIPT_STATUS_INVALIDATED` | 回执已被换版批量失效 | 回执不可用 |
+| `RECEIPT_SIGNATURE_MISMATCH` | 回执签名负载被篡改 | 回执不可用 |

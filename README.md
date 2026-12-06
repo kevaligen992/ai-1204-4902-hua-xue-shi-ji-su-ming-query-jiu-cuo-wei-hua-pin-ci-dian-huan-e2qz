@@ -13,6 +13,7 @@
 - **M5 `restricted_term_blocker`**：按显式规则动作等级与优先级裁决多条命中规则碰撞并输出冲突明细；同时通过温度缩放校准降低 ECE，结合自由能与词典相似度拒识分布外（OOD）未知别名。
 - **M6 `formula_query_builder`**：通过带长度归一与 n-gram 重复阻断的束搜索与硬转移掩码 BIO 解码构造标准 CAS 检索表达式；维护绑定词典指纹与策略哈希的缓存失效机制，换版即自动淘汰旧缓存。
 - **M7 `chemical_rewrite_ledger`**：将全链路改写结果与易制毒/剧毒/OOD 禁搜拦截单写入 SQLite WAL 哈希链台账，支持版本追溯、链式防篡改核验与原子 JSON 审计导出。
+- **M8 `multi_campus_joint_defense`**：多院区共用服务的联防边界网关。以校验位合法的标准 CAS + 顺序无关同义簇摘要（含旧同义名）为“可核实受控对象”传播单院区新易制毒拦截；按院区/课题/领用人/对象/半开时间窗/数量/动作多维核验外院已批课题的合规专批，给出 `ALLOW_SPECIAL_APPROVAL` 有界例外而非全院一刀切；每次查单签发带 SHA-256 签名、绑定词典摘要的合规回执，词典换版回调批量失效旧缓存放行回执并在验签时做摘要对账；`order_id` 主键 + 逐单号锁 + 唯一约束保证并发查单与同单号重试沿用同一词典摘要、不重复建工单。详见 [docs/MULTI_CAMPUS_DEFENSE.md](docs/MULTI_CAMPUS_DEFENSE.md)。
 
 ### 跨模块依赖 DAG
 
@@ -40,6 +41,9 @@ PYTHONPATH=src python3 -m lab_cas_query.cli demo
 
 # 脏输入、全角/下标偏移、±500 Logits、规则冲突、时间窗重叠与 OOD 拒识回归
 PYTHONPATH=src python3 -m lab_cas_query.cli degraded
+
+# 多院区联防叙事：旧同义名跨院拦截、外院专批有界放行、换版旧回执失效、单号并发幂等
+PYTHONPATH=src python3 -m lab_cas_query.cli campus-demo
 
 # 单条查询解析改写
 PYTHONPATH=src python3 -m lab_cas_query.cli resolve --query "无水乙纯 AR 99.5% 500mL"
@@ -79,10 +83,23 @@ curl http://127.0.0.1:18202/routes
 | `POST` | `/api/query/rewrite` | M1-M7 端到端 CAS 检索表达式改写与拦截台账落盘 |
 | `GET` | `/api/audit/summary` | M7 改写台账汇总与防篡改哈希链校验 |
 | `GET` | `/api/audit/tickets` | M7 查询易制毒/剧毒/OOD 禁搜拦截单 |
+| `POST` | `/api/campus/approvals` | M8 登记多院区已批课题合规专批（审批范围多维核验） |
+| `GET` | `/api/campus/approvals` | M8 查询合规专批清单 |
+| `POST` | `/api/campus/joint-defense/trigger` | M8 单院区新易制毒拦截触发对象级跨院区联防指令 |
+| `GET` | `/api/campus/directives` | M8 查询联防边界指令 |
+| `POST` | `/api/campus/orders/check` | M8 多院区单号合规裁定：拦截结果 + 签名回执（同单号幂等） |
+| `POST` | `/api/campus/orders/retry` | M8 同单号重试，复用同一工单与词典摘要 |
+| `GET` | `/api/campus/orders` | M8 按单号并发查单（亦支持 `/api/campus/orders/<order_id>`） |
+| `GET` | `/api/campus/receipts/verify` | M8 核验回执签名、词典摘要新鲜度与审批范围 |
+| `POST` | `/api/campus/receipts/verify` | M8 核验客户端缓存回执（旧摘要回执判失效） |
+| `GET` | `/api/campus/receipts` | M8 查询合规回执 |
+| `POST` | `/api/campus/receipts/invalidate` | M8 规则更新后批量失效旧缓存放行回执 |
+| `GET` | `/api/campus/overview` | M8 工单/回执/专批/指令总览 |
 
 ## 目录结构
 
 - `src/lab_cas_query/core/reagent_vault_db.py`：SQLite WAL 仓储连接管理、策略加载与原子 JSON 写入
 - `src/lab_cas_query/<module>/`：7 个物理隔离业务子包（每个子包均含 `__init__.py`、`contracts.py`、核心算法引擎与 `service.py`）
+- `src/lab_cas_query/multi_campus_joint_defense/`：M8 多院区联防边界裁定、审批范围核验、签名回执与单号幂等工单（`campus_joint_defense/` 与 `multi_campus_compliance.py` 为兼容别名）
 - `configs/cas_lexicon_policy.json`：温度校准系数、OOD 门限、束搜索参数与规则动作等级配置
-- `sample_data/`：常规检索样例、退化脏输入样例、`v1`/`v2` 词典及时间窗冲突测试词典
+- `sample_data/`：常规检索样例、退化脏输入样例、`v1`/`v2` 词典及时间窗冲突测试词典、`campus_special_approvals.json` 多院区专批样例
